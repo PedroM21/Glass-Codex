@@ -5,6 +5,7 @@ import {
   text,
   jsonb,
   timestamp,
+  index,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
 import type { JSONContent } from "@tiptap/react";
@@ -16,6 +17,24 @@ export const usersTable = pgTable("users", {
   email: varchar({ length: 255 }).notNull().unique(),
   createdAt: timestamp().notNull().defaultNow(),
 });
+
+// One account may have several independently revocable sessions.
+export const sessionsTable = pgTable(
+  "sessions",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    tokenHash: varchar({ length: 64 }).notNull().unique(),
+    userId: integer()
+      .notNull()
+      .references(() => usersTable.id, { onDelete: "cascade" }),
+    createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp({ withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index("sessions_user_id_idx").on(table.userId),
+    index("sessions_expires_at_idx").on(table.expiresAt),
+  ],
+);
 
 // User can have multiple characters
 export const charactersTable = pgTable("characters", {
@@ -67,6 +86,7 @@ export const musicThemesTable = pgTable("music_themes", {
 // Defines relations and how TS sees them
 export const usersRelations = relations(usersTable, ({ many }) => ({
   characters: many(charactersTable), // User has many characters
+  sessions: many(sessionsTable),
 }));
 
 export const charactersRelations = relations(
@@ -80,3 +100,10 @@ export const charactersRelations = relations(
     musicThemes: many(musicThemesTable), // Character has many music themes
   }),
 );
+
+export const sessionsRelations = relations(sessionsTable, ({ one }) => ({
+  user: one(usersTable, {
+    fields: [sessionsTable.userId],
+    references: [usersTable.id],
+  }),
+}));
