@@ -1,0 +1,26 @@
+name: Generate session migration (temporary)
+on:
+  push:
+    branches:
+      - refactor/v2-auth-jwt-step-1
+    paths:
+      - .github/workflows/generate-session-migration.yml
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Generate SQL and migration metadata without a database
+        env:
+          DATABASE_URL: postgresql://test:test@127.0.0.1:5432/glass_codex_test
+        run: npx drizzle-kit generate --name=add_sessions
+      - name: Print generated migration files for review
+        run: |
+          node -e 'const fs = require("node:fs"); for (const p of ["drizzle/0003_add_sessions.sql","drizzle/meta/0003_snapshot.json","drizzle/meta/_journal.json"]) { console.log("MIGRATION_FILE " + JSON.stringify({path:p,content:fs.readFileSync(p,"utf8")})); }'
