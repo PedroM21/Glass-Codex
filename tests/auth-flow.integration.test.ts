@@ -7,20 +7,13 @@ import {
   type NewAccount,
   type StoredAccount,
 } from "../lib/auth-handlers";
-import { verifyToken } from "../lib/jwt";
+import { verifySession, verifySessionRequest } from "../lib/session-service";
+import { createSessionLogoutHandler } from "../lib/session-logout";
+import { AuthenticationError } from "../lib/auth";
+import { hashSessionToken } from "../lib/session-token";
+import type { NewSession, SessionStore } from "../lib/session-store";
 import { getSessionToken } from "../lib/session";
 
-const SECRET = "glass-codex-controller-integration-test-secret";
-const previousSecret = process.env.JWT_SECRET;
-process.env.JWT_SECRET = SECRET;
-
-test.after(() => {
-  if (previousSecret === undefined) {
-    delete process.env.JWT_SECRET;
-  } else {
-    process.env.JWT_SECRET = previousSecret;
-  }
-});
 
 // A test double: it behaves like a tiny account database but uses no network.
 class InMemoryAccountStore implements AccountStore {
@@ -47,6 +40,29 @@ class InMemoryAccountStore implements AccountStore {
   }
 }
 
+class InMemorySessionStore implements SessionStore {
+  rows: NewSession[] = [];
+  constructor(private accounts: InMemoryAccountStore) {}
+
+  async create(session: NewSession) {
+    this.rows.push(session);
+  }
+
+  async findActiveUser(tokenHash: string, now: Date) {
+    const row = this.rows.find((r) => r.tokenHash === tokenHash && r.expiresAt > now);
+    const user = this.accounts.accounts.find((a) => a.id === row?.userId);
+    return user ? { id: user.id, username: user.username } : undefined;
+  }
+
+  async revokeByTokenHash(tokenHash: string) {
+    this.rows = this.rows.filter((r) => r.tokenHash !== tokenHash);
+  }
+
+  async revokeByUserId(userId: number) {
+    this.rows = this.rows.filter((r) => r.userId !== userId);
+  }
+}
+
 function jsonRequest(path: string, body: unknown): Request {
   return new Request(`https://glass-codex.test${path}`, {
     method: "POST",
@@ -61,9 +77,10 @@ const registration = {
   password: "a long test passphrase",
 };
 
-test("register then log in with the same account using real bcrypt and JWT", async () => {
+test("register then log in with the same account using real bcrypt and opaque sessions", async () => {
   const store = new InMemoryAccountStore();
-  const { register, login } = createAuthHandlers(store);
+  const sessions = new InMemorySessionStore(store);
+  const { register, login } = createAuthHandlers(store, sessions);
 
   const created = await register(jsonRequest("/api/auth/register", registration));
   assert.equal(created.status, 201);
@@ -82,7 +99,7 @@ test("register then log in with the same account using real bcrypt and JWT", asy
     }),
   );
   assert.ok(registeredToken);
-  assert.deepEqual(verifyToken(registeredToken), {
+  assert.deepEqual(await verifySession(sessions, registeredToken), {
     id: 1,
     username: "writer",
   });
@@ -114,7 +131,10 @@ test("register then log in with the same account using real bcrypt and JWT", asy
     }),
   );
   assert.ok(signedInToken);
-  assert.deepEqual(verifyToken(signedInToken), {
+  assert.notEqual(signedInToken, registeredToken);
+  assert.equal(sessions.rows.length, 2);
+  assert.ok(sessions.rows.some((r) => r.tokenHash === hashSessionToken(signedInToken)));
+  assert.deepEqual(await verifySession(sessions, signedInToken), {
     id: 1,
     username: "writer",
   });
@@ -122,7 +142,8 @@ test("register then log in with the same account using real bcrypt and JWT", asy
 
 test("wrong password and unknown username return the same 401 response", async () => {
   const store = new InMemoryAccountStore();
-  const { register, login } = createAuthHandlers(store);
+  const sessions = new InMemorySessionStore(store);
+  const { register, login } = createAuthHandlers(store, sessions);
   await register(jsonRequest("/api/auth/register", registration));
 
   const incorrect = await login(
@@ -135,11 +156,15 @@ test("wrong password and unknown username return the same 401 response", async (
   assert.equal(incorrect.status, 401);
   assert.equal(unknown.status, 401);
   assert.deepEqual(await incorrect.json(), await unknown.json());
+  assert.equal(incorrect.headers.get("Set-Cookie"), null);
+  assert.equal(unknown.headers.get("Set-Cookie"), null);
+  assert.equal(sessions.rows.length, 1);
 });
 
 test("invalid registration is rejected before reaching the account store", async () => {
   const store = new InMemoryAccountStore();
-  const { register } = createAuthHandlers(store);
+  const sessions = new InMemorySessionStore(store);
+  const { register } = createAuthHandlers(store, sessions);
 
   const response = await register(
     jsonRequest("/api/auth/register", {
@@ -154,7 +179,8 @@ test("invalid registration is rejected before reaching the account store", async
 
 test("duplicate username returns 409 without inserting another account", async () => {
   const store = new InMemoryAccountStore();
-  const { register } = createAuthHandlers(store);
+  const sessions = new InMemorySessionStore(store);
+  const { register } = createAuthHandlers(store, sessions);
 
   await register(jsonRequest("/api/auth/register", registration));
   const response = await register(
@@ -174,7 +200,8 @@ test("duplicate username returns 409 without inserting another account", async (
 
 test("duplicate email also returns 409", async () => {
   const store = new InMemoryAccountStore();
-  const { register } = createAuthHandlers(store);
+  const sessions = new InMemorySessionStore(store);
+  const { register } = createAuthHandlers(store, sessions);
 
   await register(jsonRequest("/api/auth/register", registration));
   const response = await register(
@@ -190,7 +217,8 @@ test("duplicate email also returns 409", async () => {
 
 test("malformed JSON returns 400 rather than 500", async () => {
   const store = new InMemoryAccountStore();
-  const { login } = createAuthHandlers(store);
+  const sessions = new InMemorySessionStore(store);
+  const { login } = createAuthHandlers(store, sessions);
   const request = new Request("https://glass-codex.test/api/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -214,7 +242,7 @@ test("unexpected account-store failure returns a generic 500", async () => {
       throw new Error("Synthetic database outage");
     },
   };
-  const { login } = createAuthHandlers(store);
+  const { login } = createAuthHandlers(store, { async create() { assert.fail("Unexpected session creation"); } });
 
   const response = await login(
     jsonRequest("/api/auth/login", {
@@ -228,4 +256,52 @@ test("unexpected account-store failure returns a generic 500", async () => {
     success: false,
     message: "Internal server error",
   });
+});
+
+test("complete lifecycle: login cookie verifies, logout revokes, and copied cookie fails", async () => {
+  const accounts = new InMemoryAccountStore();
+  const sessions = new InMemorySessionStore(accounts);
+  const { register, login } = createAuthHandlers(accounts, sessions);
+  await register(jsonRequest("/api/auth/register", registration));
+  const response = await login(jsonRequest("/api/auth/login", registration));
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get("Set-Cookie")!.split(";")[0];
+  const authenticated = new Request("https://glass-codex.test/api/auth/me", { headers: { Cookie: cookie } });
+  assert.deepEqual(await verifySessionRequest(sessions, authenticated), { id: 1, username: "writer" });
+  const logout = await createSessionLogoutHandler(sessions)(
+    new Request("https://glass-codex.test/api/auth/logout", {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: "https://glass-codex.test" },
+    }),
+  );
+  assert.equal(logout.status, 200);
+  assert.match(logout.headers.get("Set-Cookie") ?? "", /Max-Age=0/);
+  await assert.rejects(() => verifySessionRequest(sessions, authenticated), AuthenticationError);
+  assert.equal(sessions.rows.length, 1);
+});
+
+test("session insertion failure during registration returns 500, not duplicate-account 409", async () => {
+  const accounts = new InMemoryAccountStore();
+  const { register } = createAuthHandlers(accounts, {
+    async create() { throw Object.assign(new Error("session digest conflict"), { code: "23505" }); },
+  });
+  const response = await register(jsonRequest("/api/auth/register", registration));
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get("Set-Cookie"), null);
+  assert.equal(accounts.accounts.length, 1);
+  const sessions = new InMemorySessionStore(accounts);
+  const { login } = createAuthHandlers(accounts, sessions);
+  assert.equal((await login(jsonRequest("/api/auth/login", registration))).status, 200);
+});
+
+test("session insertion failure during login returns 500 without issuing cookie", async () => {
+  const accounts = new InMemoryAccountStore();
+  const sessions = new InMemorySessionStore(accounts);
+  await createAuthHandlers(accounts, sessions).register(jsonRequest("/api/auth/register", registration));
+  const { login } = createAuthHandlers(accounts, {
+    async create() { throw new Error("synthetic session storage failure"); },
+  });
+  const response = await login(jsonRequest("/api/auth/login", registration));
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get("Set-Cookie"), null);
 });

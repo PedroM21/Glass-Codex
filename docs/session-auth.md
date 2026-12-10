@@ -1,71 +1,59 @@
-# Glass Codex v2 — Cookie-backed authentication
+# Glass Codex v2 — Database-backed cookie authentication
 
 ## Request flow
 
-1. The browser POSTs login or registration credentials to the same-origin
-   route. The route rejects missing or cross-origin `Origin` headers.
-2. The authentication handler validates input, uses PostgreSQL and bcrypt,
-   and signs a JWT with a four-hour expiration.
-3. The response includes an `HttpOnly` session cookie in `Set-Cookie`. The
-   JSON response contains only the public user object, **not the token**.
-4. The browser sends the cookie on subsequent same-origin requests without
-   frontend JavaScript reading or constructing `Authorization` headers.
-5. `getUserIdFromRequest()` validates the cookie's signed JWT and
-   `authCheck()` verifies the account still exists. Character queries
-   continue to check ownership in their SQL conditions.
-6. The application layout also requires an authenticated session before
-   rendering private pages.
-7. Sign-out POSTs to `/api/auth/logout`; the response expires the browser
-   cookie and the frontend navigates to `/login`.
+1. The browser POSTs login or registration credentials to a same-origin route.
+   The route rejects missing or cross-origin Origin headers.
+2. After input validation and bcrypt authentication (or account creation),
+   the handler creates a fresh random 32-byte opaque session token.
+3. PostgreSQL stores only the SHA-256 digest, account ID and expiration.
+   The original token is placed in an HttpOnly cookie after insertion succeeds.
+   JSON contains public user identity, never the credential.
+4. The browser automatically sends the cookie with eligible requests.
+5. authCheck() validates the token format, hashes it, and joins sessions to users,
+   requiring expiresAt > the server verification time. Character queries still
+   enforce ownership separately.
+6. The protected application layout and /api/auth/me use authCheck().
+7. POST /api/auth/logout deletes the matching session row before clearing the
+   cookie. Repeated logout succeeds; storage errors return 500 and preserve the
+   cookie for retry. Requests already authenticated may still finish.
 
-## Cookie attributes
+## Cookie and session policy
 
-- `HttpOnly` blocks reading the token via `document.cookie`.
-- `SameSite=Lax` reduces cross-site cookie transmission.
-- `Path=/` allows session use throughout Glass Codex.
-- `Max-Age=14400` corresponds to the four-hour JWT lifetime.
-- On production HTTPS, the `__Host-gc_session` name uses `Secure`,
-  `Path=/`, and no `Domain` attribute. On local HTTP development we use
-  `gc_session` without `Secure`.
+HttpOnly, SameSite=Lax, Path=/, and a four-hour Max-Age remain unchanged.
+Production uses Secure and __Host-gc_session with no Domain attribute; local
+HTTP development uses gc_session. The database expiration is authoritative.
+The session lifetime is fixed, not sliding. Expired rows are rejected but
+remain until cleanup. Raw credentials must never be logged or returned in JSON.
 
-These properties reduce credential theft but **do not prevent XSS or CSRF on
-their own**.
+## Cross-origin protection
 
-## Cross-origin request protection
+All state-changing routes require Origin matching the request destination;
+when present Sec-Fetch-Site must be same-origin or none. Relative same-origin
+fetch requests are used by the browser. Verify public-origin handling behind
+proxies before deployment. HttpOnly and SameSite do not eliminate XSS or CSRF.
 
-All state-changing endpoints (register, login, logout, create/update/delete
-character) require an `Origin` header exactly matching the destination
-origin. When present, `Sec-Fetch-Site` must be `same-origin` or `none`.
-Requests failing the check get HTTP 403. The browser API client uses
-relative URLs and `credentials: "same-origin"`.
+## Deployment and compatibility
 
-If deploying behind a reverse proxy or alternate hostname, confirm the
-server observes the public origin correctly. Fail-closed origin validation
-may need an explicit, trusted public-origin configuration for that
-deployment. No untrusted `X-Forwarded-Host` is accepted as authoritative.
+Apply the additive 0003_add_sessions migration before deploying this code.
+Back up and verify the migration against a populated staging copy first.
+Existing JWT cookies are intentionally rejected, so users must sign in again.
+Accounts, password hashes and character ownership remain unchanged. No JWT
+signing secret is needed by the new authentication path. Do not run old and
+new authentication versions concurrently if immediate revocation is required.
 
-## How to test
+Registration inserts the account and session separately. If account creation
+succeeds but session creation fails, registration returns 500 without a cookie;
+the user can subsequently sign in with the existing account. Duplicate-account
+errors are mapped only at account insertion. Signing in again issues a new
+session; older sessions remain until expiration or explicit revocation.
 
-- `npm test` includes unit and in-memory integration tests for cookie
-  attributes, validation, JWT expiration, CSRF rejection, logout, and
-  registration/login without returning the token in JSON.
-- `npm run test:db` runs separately against disposable local
-  PostgreSQL, applying the real Drizzle migrations and verifying login
-  with a cookie and account records in the database.
-- CI runs both suites and type checks on the authentication refactor
-  branch. Refer to `docs/testing.md` for local PostgreSQL setup.
+## Tests and outstanding work
 
-## Remaining work before deployment
-
-- Stateless JWT logout only removes the browser cookie. A copied token
-  remains cryptographically valid until expiry; true immediate server-side
-  logout needs a session table/revocation mechanism.
-- Add rate limiting for login and registration, as well as abuse monitoring.
-- Add true HTTP server/browser end-to-end tests (including live redirect,
-  Set-Cookie behavior, logout, and `/api/auth/me`).
-- Review dependencies and update affected Next.js packages before release.
-- Strengthen account recovery, cookie/session rotation, and any additional
-  CSRF defenses required by future cross-origin integrations.
-- Existing tokens stored in localStorage are never accepted by the new
-  endpoints. Login, registration, and logout remove legacy storage entries.
-  Users with only legacy tokens must sign in again after deployment.
+See docs/testing.md for disposable PostgreSQL setup. CI tests both real Drizzle
+adapters, opaque-token creation, expiration, revocation and authentication
+handlers, plus TypeScript and a production build with dummy configuration.
+Actual browser/HTTP end-to-end testing and production Neon transport testing
+remain necessary. Account-wide revocation exists internally but is not exposed.
+Rate limiting, expired-row cleanup, session rotation, dependency audit and
+account recovery remain follow-up work.

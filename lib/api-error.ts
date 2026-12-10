@@ -24,7 +24,9 @@ export function handleApiError(error: unknown, operation: string): Response {
     );
   }
 
-  console.error(`${operation} failed:`, error);
+  // Database errors may contain bound parameters or other sensitive details.
+  // Never log the raw exception or its cause here.
+  console.error(`${operation} failed`);
   return Response.json(
     { success: false, message: "Internal server error" },
     { status: 500 },

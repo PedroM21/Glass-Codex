@@ -30,7 +30,7 @@ The initial release focuses exclusively on character creation and management, la
 - **Styling:** Tailwind CSS
 - **Backend:** Next.js (API routes)
 - **Database:** PostgreSQL (Neon) with Drizzle ORM 
-- **Authentication:** JSON Web Tokens (JWT)  
+- **Authentication:** Database-backed sessions with HttpOnly cookies (v2 refactor branch)  
 - **Storage:** Cloudinary
 
 ---

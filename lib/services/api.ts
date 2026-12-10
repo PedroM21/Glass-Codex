@@ -1,5 +1,5 @@
 // Browser requests are same-origin: the browser handles the HttpOnly session cookie.
-// Never read, log, or attach the signed session token in frontend JavaScript.
+// Never read, log, or attach the session token in frontend JavaScript.
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number) {
     super(message);

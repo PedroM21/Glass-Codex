@@ -4,7 +4,7 @@ import { clearSessionCookie, getSessionToken } from "./session";
 import { revokeSession } from "./session-service";
 import type { SessionStore } from "./session-store";
 
-// Kept separate from the legacy JWT route until authentication is switched over.
+// Inject storage so the same logout handler can run in production and tests.
 export function createSessionLogoutHandler(
   store: Pick<SessionStore, "revokeByTokenHash">,
 ) {

@@ -1,103 +1,57 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import jwt from "jsonwebtoken";
-import { AuthenticationError, getUserIdFromRequest } from "../lib/auth";
+import { AuthenticationError } from "../lib/auth";
 import { handleApiError } from "../lib/api-error";
-import { generateToken } from "../lib/jwt";
+import { verifySessionRequest } from "../lib/session-service";
+import { generateSessionToken, hashSessionToken } from "../lib/session-token";
 import { sessionCookieName } from "../lib/session";
 
-const TEST_SECRET = "glass-codex-auth-tests-not-for-production";
-const originalSecret = process.env.JWT_SECRET;
-process.env.JWT_SECRET = TEST_SECRET;
-
-test.after(() => {
-  if (originalSecret === undefined) delete process.env.JWT_SECRET;
-  else process.env.JWT_SECRET = originalSecret;
-});
-
-function makeRequest(token?: string, extraHeaders: Record<string, string> = {}): Request {
-  return new Request("https://glass-codex.test/api/character/view", {
-    headers: {
-      ...(token ? { Cookie: `${sessionCookieName()}=${token}` } : {}),
-      ...extraHeaders,
-    },
-  });
+function request(headers: Record<string, string> = {}) {
+  return new Request("https://glass-codex.test/api/character/view", { headers });
 }
 
-test("extracts the user ID from a valid HttpOnly session cookie", () => {
-  const token = generateToken({ id: 12, username: "writer" });
-  assert.equal(getUserIdFromRequest(makeRequest(token)), 12);
-});
-
-test("rejects requests without a session cookie", () => {
-  assert.throws(() => getUserIdFromRequest(makeRequest()), AuthenticationError);
-});
-
-test("does not accept the old bearer-token header without a session cookie", () => {
-  const token = generateToken({ id: 12, username: "writer" });
-  assert.throws(
-    () => getUserIdFromRequest(makeRequest(undefined, {
-      Authorization: `Bearer ${token}`,
-    })),
-    AuthenticationError,
-  );
-});
-
-test("rejects malformed or duplicate session cookies", () => {
-  const token = generateToken({ id: 12, username: "writer" });
-  for (const cookie of [
-    `${sessionCookieName()}=%ZZ`,
-    `${sessionCookieName()}=invalid`,
-    `${sessionCookieName()}=${token}; ${sessionCookieName()}=${token}`,
-  ]) {
-    assert.throws(
-      () => getUserIdFromRequest(makeRequest(undefined, { Cookie: cookie })),
-      AuthenticationError,
-    );
+test("authenticates an opaque cookie without JWT_SECRET", async () => {
+  const secret = process.env.JWT_SECRET;
+  delete process.env.JWT_SECRET;
+  try {
+    const token = generateSessionToken();
+    const user = { id: 12, username: "writer" };
+    const store = {
+      async findActiveUser(hash: string) {
+        return hash === hashSessionToken(token) ? user : undefined;
+      },
+    };
+    assert.deepEqual(await verifySessionRequest(store, request({ Cookie: `${sessionCookieName()}=${token}` })), user);
+  } finally {
+    if (secret !== undefined) process.env.JWT_SECRET = secret;
   }
 });
 
-test("maps expired session cookies to authentication errors", () => {
-  const expired = jwt.sign(
-    { id: 12, username: "writer" },
-    TEST_SECRET,
-    { algorithm: "HS256", expiresIn: -1 },
-  );
-
-  assert.throws(() => getUserIdFromRequest(makeRequest(expired)), AuthenticationError);
-});
-
-test("does not hide missing server configuration as an authentication error", () => {
-  delete process.env.JWT_SECRET;
-  try {
-    const signed = jwt.sign(
-      { id: 12, username: "writer" },
-      TEST_SECRET,
-      { algorithm: "HS256", expiresIn: "1h" },
-    );
-    assert.throws(() => getUserIdFromRequest(makeRequest(signed)), /JWT_SECRET is not configured/);
-  } finally {
-    process.env.JWT_SECRET = TEST_SECRET;
+test("rejects absent, malformed, duplicate, legacy JWT and bearer-only credentials", async () => {
+  const token = generateSessionToken();
+  const name = sessionCookieName();
+  const store = { async findActiveUser(): Promise<undefined> { assert.fail("Unexpected database lookup"); } };
+  for (const headers of [
+    {},
+    { Authorization: `Bearer ${token}` },
+    { Cookie: `${name}=%ZZ` },
+    { Cookie: `${name}=invalid` },
+    { Cookie: `${name}=eyJhbGciOiJIUzI1NiJ9.eyJpZCI6MTJ9.invalid-signature` },
+    { Cookie: `${name}=${token}; ${name}=${token}` },
+  ]) {
+    await assert.rejects(() => verifySessionRequest(store, request(headers as Record<string, string>)), AuthenticationError);
   }
 });
 
 test("returns HTTP 401 without advertising bearer authentication", async () => {
   const response = handleApiError(new AuthenticationError(), "getCharacters");
-
   assert.equal(response.status, 401);
   assert.equal(response.headers.get("WWW-Authenticate"), null);
-  assert.deepEqual(await response.json(), {
-    success: false,
-    message: "Authentication required",
-  });
+  assert.deepEqual(await response.json(), { success: false, message: "Authentication required" });
 });
 
 test("returns HTTP 500 without leaking internal error details", async () => {
   const response = handleApiError(new Error("database password should not leak"), "getCharacters");
-
   assert.equal(response.status, 500);
-  assert.deepEqual(await response.json(), {
-    success: false,
-    message: "Internal server error",
-  });
+  assert.deepEqual(await response.json(), { success: false, message: "Internal server error" });
 });

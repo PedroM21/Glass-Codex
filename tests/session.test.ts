@@ -8,7 +8,8 @@ import {
   setSessionCookie,
 } from "../lib/session";
 import { rejectCrossOriginMutation } from "../lib/csrf";
-import { POST as logout } from "../app/api/auth/logout/route";
+import { createSessionLogoutHandler } from "../lib/session-logout";
+const logout = createSessionLogoutHandler({ async revokeByTokenHash() { assert.fail("No token to revoke"); } });
 
 function mutation(origin: string | null, fetchSite = "same-origin"): Request {
   return new Request("https://glass-codex.test/api/character/create", {
@@ -21,7 +22,7 @@ function mutation(origin: string | null, fetchSite = "same-origin"): Request {
 }
 
 test("session cookie cannot be read by frontend JavaScript and has limited scope", () => {
-  const response = setSessionCookie(Response.json({ success: true }), "signed.test.token");
+  const response = setSessionCookie(Response.json({ success: true }), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
   const cookie = response.headers.get("Set-Cookie") ?? "";
 
   assert.match(cookie, /HttpOnly/);
@@ -30,11 +31,11 @@ test("session cookie cannot be read by frontend JavaScript and has limited scope
   assert.match(cookie, new RegExp(`Max-Age=${SESSION_MAX_AGE_SECONDS}`));
   assert.doesNotMatch(cookie, /Domain=/);
   assert.doesNotMatch(cookie, /SameSite=None/);
-  assert.ok(!JSON.stringify({ success: true }).includes("signed.test.token"));
+  assert.ok(!JSON.stringify({ success: true }).includes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
   const req = new Request("https://glass-codex.test/", {
     headers: { Cookie: cookie.split(";")[0] },
   });
-  assert.equal(getSessionToken(req), "signed.test.token");
+  assert.equal(getSessionToken(req), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 });
 
 test("production cookie uses Secure and the __Host- prefix", () => {

@@ -7,7 +7,8 @@ import {
 } from "./auth-input";
 import { isUniqueViolation } from "./db-errors";
 import { ConflictError } from "./http-errors";
-import { generateToken } from "./jwt";
+import { createSession } from "./session-service";
+import type { SessionStore } from "./session-store";
 import { setSessionCookie } from "./session";
 
 export type StoredAccount = {
@@ -29,16 +30,23 @@ export type AccountStore = {
 
 // The controller knows what operations it needs, but not how accounts are
 // stored. Production provides PostgreSQL; tests provide an in-memory store.
-export function createAuthHandlers(store: AccountStore) {
+export function createAuthHandlers(
+  store: AccountStore,
+  sessions: Pick<SessionStore, "create">,
+) {
   const register = async (req: Request): Promise<Response> => {
     try {
       const { username, password, email } =
         parseRegistrationInput(await readJsonBody(req));
 
       const passwordHash = await bcrypt.hash(password, 10);
-      const newUser = await store.create({ username, passwordHash, email });
+      // Only account insertion conflicts should be reported as duplicate accounts.
+      const newUser = await store.create({ username, passwordHash, email }).catch((error: unknown) => {
+        if (isUniqueViolation(error)) throw new ConflictError();
+        throw error;
+      });
 
-      const token = generateToken(newUser);
+      const { token } = await createSession(sessions, newUser.id);
       return setSessionCookie(
         Response.json(
           {
@@ -51,9 +59,6 @@ export function createAuthHandlers(store: AccountStore) {
         token,
       );
     } catch (error) {
-      if (isUniqueViolation(error)) {
-        return handleApiError(new ConflictError(), "register");
-      }
       return handleApiError(error, "register");
     }
   };
@@ -70,7 +75,7 @@ export function createAuthHandlers(store: AccountStore) {
         );
       }
 
-      const token = generateToken({ id: user.id, username: user.username });
+      const { token } = await createSession(sessions, user.id);
       return setSessionCookie(
         Response.json(
           {

@@ -1,4 +1,4 @@
-// A signed JWT in a browser-managed HttpOnly cookie (stateless session).
+// An opaque credential in a browser-managed HttpOnly cookie.
 // In production __Host- requires Secure, Path=/, and no Domain attribute.
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 4;
 

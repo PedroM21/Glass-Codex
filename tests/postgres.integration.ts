@@ -5,10 +5,14 @@ import bcrypt from "bcryptjs";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { eq } from "drizzle-orm";
-import { usersTable } from "../db/schemas/schema";
+import { usersTable, sessionsTable } from "../db/schemas/schema";
 import { createAuthHandlers } from "../lib/auth-handlers";
 import { createDrizzleAccountStore } from "../lib/drizzle-account-store";
-import { verifyToken } from "../lib/jwt";
+import { createDrizzleSessionStore } from "../lib/drizzle-session-store";
+import { verifySession, verifySessionRequest } from "../lib/session-service";
+import { createSessionLogoutHandler } from "../lib/session-logout";
+import { AuthenticationError } from "../lib/auth";
+import { hashSessionToken } from "../lib/session-token";
 import { getSessionToken } from "../lib/session";
 
 // Only an explicitly configured, local, disposable PostgreSQL database is allowed.
@@ -19,23 +23,21 @@ if (!connectionString) {
 }
 const target = new URL(connectionString);
 if (
+  !["postgres:", "postgresql:"].includes(target.protocol) ||
   !["localhost", "127.0.0.1"].includes(target.hostname) ||
-  target.pathname !== "/glass_codex_test"
+  target.pathname !== "/glass_codex_test" || target.search !== ""
 ) {
   throw new Error("Refusing to run database integration tests outside local glass_codex_test");
 }
 
-const previousSecret = process.env.JWT_SECRET;
-process.env.JWT_SECRET = "test-only-secret-for-postgres-integration";
 const pool = new Pool({ connectionString, max: 2 });
 const testDb = drizzle({ client: pool });
 const accountStore = createDrizzleAccountStore(testDb);
-const { register, login } = createAuthHandlers(accountStore);
+const sessionStore = createDrizzleSessionStore(testDb);
+const { register, login } = createAuthHandlers(accountStore, sessionStore);
 
 test.after(async () => {
   await pool.end();
-  if (previousSecret === undefined) delete process.env.JWT_SECRET;
-  else process.env.JWT_SECRET = previousSecret;
 });
 
 function post(path: "register" | "login", data: object): Request {
@@ -66,7 +68,7 @@ test("existing Drizzle migrations created users with unique constraints", async 
   assert.equal(names.has("users_email_unique"), true);
 });
 
-test("register and log in using real PostgreSQL, Drizzle, bcrypt and JWT", async () => {
+test("register and log in using real PostgreSQL, Drizzle, bcrypt and database sessions", async () => {
   const input = uniqueRegistration();
   const registered = await register(post("register", input));
   assert.equal(registered.status, 201);
@@ -96,11 +98,15 @@ test("register and log in using real PostgreSQL, Drizzle, bcrypt and JWT", async
     }),
   );
   assert.ok(token);
-  assert.deepEqual(verifyToken(token), {
+  assert.deepEqual(await verifySession(sessionStore, token), {
     id: userId,
     username: input.username,
   });
   assert.equal(body.data.user.passwordHash, undefined);
+  const rows = await testDb.select().from(sessionsTable).where(eq(sessionsTable.userId, userId));
+  assert.equal(rows.length, 2);
+  assert.ok(rows.some((row) => row.tokenHash === hashSessionToken(token)));
+  assert.ok(rows.every((row) => row.tokenHash !== token));
 });
 
 test("PostgreSQL rejects duplicate username and email, returning HTTP 409", async () => {
@@ -130,4 +136,30 @@ test("Drizzle account adapter returns undefined for missing users", async () => 
     `missing_${randomUUID().slice(0, 12)}`,
   );
   assert.equal(result, undefined);
+});
+
+test("existing account signs in and copied cookie cannot authenticate after logout", async () => {
+  const input = uniqueRegistration();
+  const passwordHash = await bcrypt.hash(input.password, 10);
+  const user = await accountStore.create({ username: input.username, email: input.email, passwordHash });
+  try {
+    const first = await login(post("login", input));
+    const second = await login(post("login", input));
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    const cookie1 = first.headers.get("Set-Cookie")!.split(";")[0];
+    const cookie2 = second.headers.get("Set-Cookie")!.split(";")[0];
+    assert.notEqual(cookie1, cookie2);
+    const req = (cookie: string) => new Request("https://glass-codex.test/api/auth/me", { headers: { Cookie: cookie } });
+    assert.deepEqual(await verifySessionRequest(sessionStore, req(cookie1)), user);
+    const logout = await createSessionLogoutHandler(sessionStore)(new Request("https://glass-codex.test/api/auth/logout", {
+      method: "POST", headers: { Cookie: cookie1, Origin: "https://glass-codex.test" },
+    }));
+    assert.equal(logout.status, 200);
+    assert.match(logout.headers.get("Set-Cookie") ?? "", /Max-Age=0/);
+    await assert.rejects(() => verifySessionRequest(sessionStore, req(cookie1)), AuthenticationError);
+    assert.deepEqual(await verifySessionRequest(sessionStore, req(cookie2)), user);
+  } finally {
+    await testDb.delete(usersTable).where(eq(usersTable.id, user.id));
+  }
 });

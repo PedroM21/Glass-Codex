@@ -2,12 +2,11 @@
 
 ## Test layers
 
-- `npm test` runs fast, database-free tests. They cover JWT verification, input
-  validation, HTTP response mapping, and the registration/login flow using an
-  in-memory `AccountStore`.
+- `npm test` runs fast, database-free tests. They cover session token generation, verification and revocation, input
+  validation, HTTP response mapping, and the registration/login flow using in-memory account and session stores.
 - `npm run test:db` runs tests against a real **disposable local PostgreSQL
   database**. It uses `pg` as the test driver, real Drizzle queries from
-  `lib/drizzle-account-store.ts`, and bcrypt/JWT in the authentication flow.
+  `lib/drizzle-account-store.ts` and `lib/drizzle-session-store.ts`, and bcrypt in the authentication flow.
 - CI runs the existing SQL migrations using `npx drizzle-kit migrate`
   before running database tests.
 
@@ -61,6 +60,6 @@ The database integration test injects a `node-postgres` connection to disposable
 PostgreSQL. Both use the same Drizzle table definitions and query builder.
 
 The tests cover actual migrations, uniqueness constraints, account insertion,
-lookup, bcrypt hashing, and login token creation. They do not yet cover the
+lookup, bcrypt hashing, and session creation, verification and revocation. They do not yet cover the
 complete Next.js HTTP server, browser sessions, or the production Neon HTTP
 network transport.
