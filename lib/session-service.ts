@@ -64,3 +64,27 @@ export async function verifySessionRequest(
 ): Promise<SessionUser> {
   return verifySession(store, getSessionToken(req), now);
 }
+
+// Idempotent: an absent, malformed, expired or already deleted credential
+// does not require an active session to sign out. Storage failures propagate.
+export async function revokeSession(
+  store: Pick<SessionStore, "revokeByTokenHash">,
+  token: unknown,
+): Promise<void> {
+  if (!isSessionToken(token)) return;
+
+  await store.revokeByTokenHash(hashSessionToken(token));
+}
+
+// Internal operation only. The caller must derive userId from an authenticated
+// and authorized account, never directly from a client-supplied ID.
+export async function revokeAllUserSessions(
+  store: Pick<SessionStore, "revokeByUserId">,
+  userId: number,
+): Promise<void> {
+  if (!Number.isInteger(userId) || userId <= 0 || userId > 2_147_483_647) {
+    throw new Error("Invalid session user ID");
+  }
+
+  await store.revokeByUserId(userId);
+}
