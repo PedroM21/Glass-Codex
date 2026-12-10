@@ -34,5 +34,15 @@ export function createDrizzleSessionStore<
 
       return user;
     },
+
+    async revokeByTokenHash(tokenHash) {
+      await database.delete(sessionsTable)
+        .where(eq(sessionsTable.tokenHash, tokenHash));
+    },
+
+    async revokeByUserId(userId) {
+      await database.delete(sessionsTable)
+        .where(eq(sessionsTable.userId, userId));
+    },
   };
 }
