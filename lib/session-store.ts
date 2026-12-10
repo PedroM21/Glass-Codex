@@ -14,4 +14,6 @@ export type SessionUser = {
 export type SessionStore = {
   create(session: NewSession): Promise<void>;
   findActiveUser(tokenHash: string, now: Date): Promise<SessionUser | undefined>;
+  revokeByTokenHash(tokenHash: string): Promise<void>;
+  revokeByUserId(userId: number): Promise<void>;
 };
