@@ -10,7 +10,7 @@ import type { NewSession, SessionStore } from "../lib/session-store";
 const now = new Date("2026-01-01T09:00:00.000Z");
 const user = { id: 12, username: "writer" };
 
-class InMemorySessionStore implements SessionStore {
+class InMemorySessionStore implements Pick<SessionStore, "create" | "findActiveUser"> {
   sessions: NewSession[] = [];
   lookups = 0;
 
