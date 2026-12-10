@@ -4,7 +4,9 @@ import { createSession } from "../lib/session-service";
 import { hashSessionToken, isSessionToken } from "../lib/session-token";
 import type { NewSession, SessionStore } from "../lib/session-store";
 
-class InMemorySessionStore implements SessionStore {
+type SessionWriter = Pick<SessionStore, "create">;
+
+class InMemorySessionStore implements SessionWriter {
   readonly sessions: NewSession[] = [];
 
   async create(session: NewSession): Promise<void> {
@@ -53,7 +55,7 @@ test("creates independent credentials for two sessions of the same account", asy
 test("waits for storage to finish before returning a session credential", async () => {
   let finish!: () => void;
   const pendingInsert = new Promise<void>((resolve) => { finish = resolve; });
-  const store: SessionStore = { create: () => pendingInsert };
+  const store: SessionWriter = { create: () => pendingInsert };
   let completed = false;
   const result = createSession(store, 12, now).then((session) => {
     completed = true;
@@ -69,7 +71,7 @@ test("waits for storage to finish before returning a session credential", async 
 
 test("propagates a storage failure without returning a credential", async () => {
   const failure = new Error("Synthetic database outage");
-  const store: SessionStore = {
+  const store: SessionWriter = {
     async create() { throw failure; },
   };
   await assert.rejects(() => createSession(store, 12, now), (error) => error === failure);
