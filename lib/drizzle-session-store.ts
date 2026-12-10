@@ -1,9 +1,10 @@
+import { and, eq, gt } from "drizzle-orm";
 import type { TablesRelationalConfig } from "drizzle-orm/relations";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { sessionsTable } from "@/db/schemas/schema";
+import { sessionsTable, usersTable } from "@/db/schemas/schema";
 import type { SessionStore } from "./session-store";
 
-// Share the same insert query between Neon HTTP and local PostgreSQL tests.
+// Share the same session queries between Neon HTTP and local PostgreSQL tests.
 export function createDrizzleSessionStore<
   TQueryResult extends PgQueryResultHKT,
   TFullSchema extends Record<string, unknown>,
@@ -16,6 +17,22 @@ export function createDrizzleSessionStore<
         tokenHash,
         expiresAt,
       });
+    },
+
+    async findActiveUser(tokenHash, now) {
+      const [user] = await database
+        .select({ id: usersTable.id, username: usersTable.username })
+        .from(sessionsTable)
+        .innerJoin(usersTable, eq(sessionsTable.userId, usersTable.id))
+        .where(
+          and(
+            eq(sessionsTable.tokenHash, tokenHash),
+            gt(sessionsTable.expiresAt, now),
+          ),
+        )
+        .limit(1);
+
+      return user;
     },
   };
 }
