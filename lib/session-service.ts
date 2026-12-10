@@ -1,6 +1,7 @@
-import { generateSessionToken, hashSessionToken } from "./session-token";
-import { SESSION_MAX_AGE_SECONDS } from "./session";
-import type { SessionStore } from "./session-store";
+import { AuthenticationError } from "./auth";
+import { generateSessionToken, hashSessionToken, isSessionToken } from "./session-token";
+import { getSessionToken, SESSION_MAX_AGE_SECONDS } from "./session";
+import type { SessionStore, SessionUser } from "./session-store";
 
 export type CreatedSession = {
   token: string;
@@ -10,7 +11,7 @@ export type CreatedSession = {
 // Call only after authenticating an account. The raw token is returned to
 // server-side callers for cookie issuance, never sent to the storage layer.
 export async function createSession(
-  store: SessionStore,
+  store: Pick<SessionStore, "create">,
   userId: number,
   now: Date = new Date(),
 ): Promise<CreatedSession> {
@@ -30,4 +31,36 @@ export async function createSession(
   await store.create({ userId, tokenHash, expiresAt });
 
   return { token, expiresAt };
+}
+
+// Verify a presented opaque token without trusting the browser's expiration.
+export async function verifySession(
+  store: Pick<SessionStore, "findActiveUser">,
+  token: unknown,
+  now: Date = new Date(),
+): Promise<SessionUser> {
+  if (!isSessionToken(token)) {
+    throw new AuthenticationError();
+  }
+
+  if (!Number.isFinite(now.getTime())) {
+    throw new Error("Invalid session verification time");
+  }
+
+  const user = await store.findActiveUser(hashSessionToken(token), now);
+
+  if (!user) {
+    throw new AuthenticationError();
+  }
+
+  return user;
+}
+
+// Cookie extraction stays separate from database verification.
+export async function verifySessionRequest(
+  store: Pick<SessionStore, "findActiveUser">,
+  req: Request,
+  now: Date = new Date(),
+): Promise<SessionUser> {
+  return verifySession(store, getSessionToken(req), now);
 }
