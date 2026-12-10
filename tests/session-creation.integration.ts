@@ -6,8 +6,9 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { eq } from "drizzle-orm";
 import { sessionsTable, usersTable } from "../db/schemas/schema";
 import { createDrizzleSessionStore } from "../lib/drizzle-session-store";
-import { createSession, verifySession, verifySessionRequest } from "../lib/session-service";
+import { createSession, verifySession, verifySessionRequest, revokeSession, revokeAllUserSessions } from "../lib/session-service";
 import { AuthenticationError } from "../lib/auth";
+import { createSessionLogoutHandler } from "../lib/session-logout";
 import { sessionCookieName } from "../lib/session";
 import { hashSessionToken } from "../lib/session-token";
 
@@ -141,5 +142,59 @@ test("deleting a session row makes that credential unusable without affecting an
     await db.delete(sessionsTable).where(eq(sessionsTable.tokenHash, hashSessionToken(desktop.token)));
     await assert.rejects(() => verifySession(store, desktop.token, now), AuthenticationError);
     assert.equal((await verifySession(store, laptop.token, now)).id, userId);
+  });
+});
+
+test("server-side logout removes the credential in PostgreSQL and expires the cookie", async () => {
+  await withUser(async (userId) => {
+    const now = new Date();
+    const desktop = await createSession(store, userId, now);
+    const laptop = await createSession(store, userId, now);
+    const logout = createSessionLogoutHandler(store);
+    const req = new Request("https://glass-codex.test/api/auth/logout", {
+      method: "POST",
+      headers: {
+        Origin: "https://glass-codex.test",
+        Cookie: `${sessionCookieName()}=${desktop.token}`,
+      },
+    });
+    const response = await logout(req);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("Set-Cookie") ?? "", /Max-Age=0/);
+    await assert.rejects(() => verifySession(store, desktop.token, now), AuthenticationError);
+    assert.equal((await verifySession(store, laptop.token, now)).id, userId);
+    assert.equal((await logout(req)).status, 200);
+    const rows = await db.select().from(sessionsTable).where(eq(sessionsTable.userId, userId));
+    assert.deepEqual(rows.map((row) => row.tokenHash), [hashSessionToken(laptop.token)]);
+  });
+});
+
+test("account-wide revocation deletes only the specified user's sessions", async () => {
+  await withUser(async (firstId) => {
+    await withUser(async (secondId) => {
+      const now = new Date();
+      const first = await createSession(store, firstId, now);
+      const second = await createSession(store, firstId, now);
+      const other = await createSession(store, secondId, now);
+      await revokeAllUserSessions(store, firstId);
+      await revokeAllUserSessions(store, firstId);
+      for (const token of [first.token, second.token]) {
+        await assert.rejects(() => verifySession(store, token, now), AuthenticationError);
+      }
+      assert.equal((await verifySession(store, other.token, now)).id, secondId);
+      assert.equal((await db.select().from(usersTable).where(eq(usersTable.id, firstId))).length, 1);
+    });
+  });
+});
+
+test("revocation removes an expired session without affecting other rows", async () => {
+  await withUser(async (userId) => {
+    const now = new Date();
+    const expired = await createSession(store, userId, new Date(now.getTime() - 18_000_000));
+    const active = await createSession(store, userId, now);
+    await assert.rejects(() => verifySession(store, expired.token, now), AuthenticationError);
+    await revokeSession(store, expired.token);
+    const rows = await db.select().from(sessionsTable).where(eq(sessionsTable.userId, userId));
+    assert.deepEqual(rows.map((row) => row.tokenHash), [hashSessionToken(active.token)]);
   });
 });
