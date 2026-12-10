@@ -6,7 +6,9 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { eq } from "drizzle-orm";
 import { sessionsTable, usersTable } from "../db/schemas/schema";
 import { createDrizzleSessionStore } from "../lib/drizzle-session-store";
-import { createSession } from "../lib/session-service";
+import { createSession, verifySession, verifySessionRequest } from "../lib/session-service";
+import { AuthenticationError } from "../lib/auth";
+import { sessionCookieName } from "../lib/session";
 import { hashSessionToken } from "../lib/session-token";
 
 const connectionString = process.env.TEST_DATABASE_URL;
@@ -82,5 +84,62 @@ test("session creation rejects a nonexistent account through the foreign key", a
       return "cause" in error && typeof error.cause === "object" &&
         error.cause !== null && "code" in error.cause && error.cause.code === "23503";
     });
+  });
+});
+
+test("the joined lookup returns the owning user's current public identity", async () => {
+  await withUser(async (firstId) => {
+    await withUser(async (secondId) => {
+      const now = new Date();
+      const first = await createSession(store, firstId, now);
+      const second = await createSession(store, secondId, now);
+      const newUsername = `renamed-${randomUUID()}`;
+      await db.update(usersTable).set({ username: newUsername }).where(eq(usersTable.id, firstId));
+
+      const req = new Request("https://glass-codex.test/api/auth/me", {
+        headers: { Cookie: `${sessionCookieName()}=${first.token}` },
+      });
+      assert.deepEqual(await verifySessionRequest(store, req, now), {
+        id: firstId,
+        username: newUsername,
+      });
+      assert.equal((await verifySession(store, second.token, now)).id, secondId);
+    });
+  });
+});
+
+test("the SQL expiration predicate rejects sessions at the exact expiry boundary", async () => {
+  await withUser(async (userId) => {
+    const session = await createSession(store, userId, new Date());
+    const end = session.expiresAt.getTime();
+    assert.equal((await verifySession(store, session.token, new Date(end - 1))).id, userId);
+    for (const at of [end, end + 1]) {
+      await assert.rejects(
+        () => verifySession(store, session.token, new Date(at)),
+        AuthenticationError,
+      );
+    }
+  });
+});
+
+test("a stored token digest cannot be used as a session credential", async () => {
+  await withUser(async (userId) => {
+    const now = new Date();
+    const session = await createSession(store, userId, now);
+    await assert.rejects(
+      () => verifySession(store, hashSessionToken(session.token), now),
+      AuthenticationError,
+    );
+  });
+});
+
+test("deleting a session row makes that credential unusable without affecting another session", async () => {
+  await withUser(async (userId) => {
+    const now = new Date();
+    const desktop = await createSession(store, userId, now);
+    const laptop = await createSession(store, userId, now);
+    await db.delete(sessionsTable).where(eq(sessionsTable.tokenHash, hashSessionToken(desktop.token)));
+    await assert.rejects(() => verifySession(store, desktop.token, now), AuthenticationError);
+    assert.equal((await verifySession(store, laptop.token, now)).id, userId);
   });
 });
