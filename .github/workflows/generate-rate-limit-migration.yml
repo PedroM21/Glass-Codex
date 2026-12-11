@@ -24,3 +24,5 @@ jobs:
       - name: Print generated migration files for review
         run: |
           node -e 'const fs = require("node:fs"); for (const p of ["drizzle/0004_add_rate_limits.sql","drizzle/meta/0004_snapshot.json","drizzle/meta/_journal.json"]) { console.log("MIGRATION_FILE " + JSON.stringify({path:p,content:fs.readFileSync(p,"utf8")})); }'
+
+# Regenerate after correcting key format constraint.
