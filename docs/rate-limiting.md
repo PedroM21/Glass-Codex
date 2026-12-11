@@ -1,7 +1,7 @@
 # Rate limiting — implementation foundation
 
 The rate_limits table, HMAC key factory and RateLimitStore contract exist.
-No routes currently use the limiter. The atomic PostgreSQL adapter is next.
+The atomic PostgreSQL adapter is implemented. No routes currently use it.
 
 ## Key derivation
 
@@ -39,4 +39,27 @@ of being reported as ordinary rate-limit denials.
 The implementation must handle concurrent requests, clock regression,
 decimal rounding (including repeated denied requests), and cleanup without
 prematurely restoring capacity. No read-then-write implementation is safe.
-No adapter, HTTP enforcement or cleanup job has been enabled yet.
+No HTTP enforcement or cleanup job has been enabled yet.
+
+## Atomic PostgreSQL adapter
+
+The adapter uses INSERT ON CONFLICT DO UPDATE with a conditional update and
+RETURNING. A new bucket starts at capacity minus one. Existing rows replenish
+by elapsed milliseconds / refillIntervalMs, capped at capacity. Refill is
+rounded down to eight decimal places using numeric div in scaled units.
+Only successful consumption writes the balance and timestamp. Denied
+requests leave state unchanged, avoiding repeated rounding loss and
+preventing denial traffic from extending the cleanup horizon. Successful
+updates can lose less than 10^-8 permits per calculation, conservatively.
+
+GREATEST keeps the stored time monotonic; out-of-order requests get no
+negative or extra refill. Retry-After is a coarse estimate of one full
+refill interval (rounded up to seconds), not an exact next-available time,
+especially with concurrent requests or clock skew. Capacity must be a
+positive integer <= 99,999,999; the interval must be a positive integer
+in milliseconds; capacity * interval must be <= 30 days.
+Expiry is conservatively set to the last successful effective timestamp
+plus the time to refill an empty bucket. Cleanup still needs a policy for
+clock skew/in-flight requests and policy changes. Do not reuse a key with
+a changed policy without coordinating migration/expiry. No production
+adapter wiring or hosted Neon verification yet.
