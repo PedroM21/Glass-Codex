@@ -100,3 +100,17 @@ Shared IPs and username exhaustion can temporarily affect legitimate users.
 A distributed attack, limiter storage exhaustion and repeated denial traffic
 still need edge defenses, bounded cleanup, and operational monitoring.
 Browser countdown and hosted end-to-end testing remain follow-up work.
+
+## Combined PostgreSQL authentication tests
+
+tests/auth-security.integration.ts uses the real account, session and
+rate-limit adapters against disposable local PostgreSQL, with two independent
+connection pools, synthetic HMAC secrets, fixture accounts and a fixed
+rate-limit clock. It exercises concurrent successful login/registration
+limits, username recovery, independent bucket scopes, early IP denial,
+origin/IP rejection, session verification/logout under throttling, and
+fail-closed behavior with an ended limiter pool. Each test removes only
+its tracked fixture accounts and bucket keys; user deletion cascades to
+fixture sessions. No production credentials or hosted requests are used.
+These are handler-level tests with synthetic Request objects, not a full
+HTTP/browser test or evidence of actual Vercel header provenance.
