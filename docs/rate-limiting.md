@@ -1,7 +1,7 @@
 # Rate limiting — implementation foundation
 
 The rate_limits table, HMAC key factory and RateLimitStore contract exist.
-The atomic PostgreSQL adapter is implemented. No routes currently use it.
+The atomic PostgreSQL adapter is connected to login and registration on the refactor branch.
 
 ## Key derivation
 
@@ -39,7 +39,7 @@ of being reported as ordinary rate-limit denials.
 The implementation must handle concurrent requests, clock regression,
 decimal rounding (including repeated denied requests), and cleanup without
 prematurely restoring capacity. No read-then-write implementation is safe.
-No HTTP enforcement or cleanup job has been enabled yet.
+No cleanup job has been enabled yet.
 
 ## Atomic PostgreSQL adapter
 
@@ -61,5 +61,42 @@ in milliseconds; capacity * interval must be <= 30 days.
 Expiry is conservatively set to the last successful effective timestamp
 plus the time to refill an empty bucket. Cleanup still needs a policy for
 clock skew/in-flight requests and policy changes. Do not reuse a key with
-a changed policy without coordinating migration/expiry. No production
-adapter wiring or hosted Neon verification yet.
+a changed policy without coordinating migration/expiry. Production adapter wiring exists on the branch; hosted Neon verification remains pending.
+
+## Authentication request flow
+
+Origin verification now lives in createAuthHandlers so all callers run it
+before any limiter operation. Login consumes its IP permit before parsing
+JSON, then a username permit after validation and before account lookup or
+bcrypt. Registration consumes an independent IP permit before parsing.
+All attempts count, including successful logins and malformed bodies
+(which count against IP only). A denied username request does not refund
+the IP permit. No session or account is created on denial.
+
+Policies: login IP 30 permits, one per 30s; login username 5 permits, one
+per 180s; registration IP 5 permits, one per 720s. All 429 responses for
+login use a coarse minimum Retry-After of 180 seconds to avoid identifying
+the exhausted bucket; registration uses 720 seconds. Retry-After does not
+guarantee admission. 429/503 responses are generic and no-store.
+Missing secret, invalid trusted IP or limiter storage failure returns 503
+before account work. Existing session verification/logout are unaffected.
+
+## Deployment requirements
+
+Apply migrations 0003 and 0004 to a verified staging database before
+deployment, configure RATE_LIMIT_SECRET, and enable Vercel system environment
+variables so VERCEL=1 is present. The resolver trusts a single valid
+x-forwarded-for address only on standard Vercel-managed ingress
+(https://vercel.com/docs/headers/request-headers). No arbitrary fallback
+headers or comma-separated lists are accepted. Review proxy configurations
+before deploying, and verify managed-header behavior on staging. Non-Vercel
+production hosting needs its own trusted ingress resolver. Local
+NODE_ENV=development uses one loopback bucket, ignoring headers; do not
+expose development servers publicly. Do not use production data or secrets
+for local tests.
+
+Exact IPv6 addresses are normalized, not aggregated by network prefix.
+Shared IPs and username exhaustion can temporarily affect legitimate users.
+A distributed attack, limiter storage exhaustion and repeated denial traffic
+still need edge defenses, bounded cleanup, and operational monitoring.
+Browser countdown and hosted end-to-end testing remain follow-up work.

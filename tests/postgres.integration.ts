@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { allowAuthRateLimiter } from "./helpers/allow-auth-rate-limiter";
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { Pool } from "pg";
@@ -34,7 +35,7 @@ const pool = new Pool({ connectionString, max: 2 });
 const testDb = drizzle({ client: pool });
 const accountStore = createDrizzleAccountStore(testDb);
 const sessionStore = createDrizzleSessionStore(testDb);
-const { register, login } = createAuthHandlers(accountStore, sessionStore);
+const { register, login } = createAuthHandlers(accountStore, sessionStore, allowAuthRateLimiter);
 
 test.after(async () => {
   await pool.end();
@@ -43,7 +44,7 @@ test.after(async () => {
 function post(path: "register" | "login", data: object): Request {
   return new Request(`https://glass-codex.test/api/auth/${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Origin: "https://glass-codex.test" },
     body: JSON.stringify(data),
   });
 }

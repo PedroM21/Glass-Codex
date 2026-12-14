@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { allowAuthRateLimiter } from "./helpers/allow-auth-rate-limiter";
 import bcrypt from "bcryptjs";
 import {
   createAuthHandlers,
@@ -66,7 +67,7 @@ class InMemorySessionStore implements SessionStore {
 function jsonRequest(path: string, body: unknown): Request {
   return new Request(`https://glass-codex.test${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Origin: "https://glass-codex.test" },
     body: JSON.stringify(body),
   });
 }
@@ -80,7 +81,7 @@ const registration = {
 test("register then log in with the same account using real bcrypt and opaque sessions", async () => {
   const store = new InMemoryAccountStore();
   const sessions = new InMemorySessionStore(store);
-  const { register, login } = createAuthHandlers(store, sessions);
+  const { register, login } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
 
   const created = await register(jsonRequest("/api/auth/register", registration));
   assert.equal(created.status, 201);
@@ -143,7 +144,7 @@ test("register then log in with the same account using real bcrypt and opaque se
 test("wrong password and unknown username return the same 401 response", async () => {
   const store = new InMemoryAccountStore();
   const sessions = new InMemorySessionStore(store);
-  const { register, login } = createAuthHandlers(store, sessions);
+  const { register, login } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
   await register(jsonRequest("/api/auth/register", registration));
 
   const incorrect = await login(
@@ -164,7 +165,7 @@ test("wrong password and unknown username return the same 401 response", async (
 test("invalid registration is rejected before reaching the account store", async () => {
   const store = new InMemoryAccountStore();
   const sessions = new InMemorySessionStore(store);
-  const { register } = createAuthHandlers(store, sessions);
+  const { register } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
 
   const response = await register(
     jsonRequest("/api/auth/register", {
@@ -180,7 +181,7 @@ test("invalid registration is rejected before reaching the account store", async
 test("duplicate username returns 409 without inserting another account", async () => {
   const store = new InMemoryAccountStore();
   const sessions = new InMemorySessionStore(store);
-  const { register } = createAuthHandlers(store, sessions);
+  const { register } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
 
   await register(jsonRequest("/api/auth/register", registration));
   const response = await register(
@@ -201,7 +202,7 @@ test("duplicate username returns 409 without inserting another account", async (
 test("duplicate email also returns 409", async () => {
   const store = new InMemoryAccountStore();
   const sessions = new InMemorySessionStore(store);
-  const { register } = createAuthHandlers(store, sessions);
+  const { register } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
 
   await register(jsonRequest("/api/auth/register", registration));
   const response = await register(
@@ -218,10 +219,10 @@ test("duplicate email also returns 409", async () => {
 test("malformed JSON returns 400 rather than 500", async () => {
   const store = new InMemoryAccountStore();
   const sessions = new InMemorySessionStore(store);
-  const { login } = createAuthHandlers(store, sessions);
+  const { login } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
   const request = new Request("https://glass-codex.test/api/auth/login", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Origin: "https://glass-codex.test" },
     body: "{invalid",
   });
 
@@ -242,7 +243,7 @@ test("unexpected account-store failure returns a generic 500", async () => {
       throw new Error("Synthetic database outage");
     },
   };
-  const { login } = createAuthHandlers(store, { async create() { assert.fail("Unexpected session creation"); } });
+  const { login } = createAuthHandlers(store, { async create() { assert.fail("Unexpected session creation"); } }, allowAuthRateLimiter);
 
   const response = await login(
     jsonRequest("/api/auth/login", {
@@ -261,7 +262,7 @@ test("unexpected account-store failure returns a generic 500", async () => {
 test("complete lifecycle: login cookie verifies, logout revokes, and copied cookie fails", async () => {
   const accounts = new InMemoryAccountStore();
   const sessions = new InMemorySessionStore(accounts);
-  const { register, login } = createAuthHandlers(accounts, sessions);
+  const { register, login } = createAuthHandlers(accounts, sessions, allowAuthRateLimiter);
   await register(jsonRequest("/api/auth/register", registration));
   const response = await login(jsonRequest("/api/auth/login", registration));
   assert.equal(response.status, 200);
@@ -284,23 +285,23 @@ test("session insertion failure during registration returns 500, not duplicate-a
   const accounts = new InMemoryAccountStore();
   const { register } = createAuthHandlers(accounts, {
     async create() { throw Object.assign(new Error("session digest conflict"), { code: "23505" }); },
-  });
+  }, allowAuthRateLimiter);
   const response = await register(jsonRequest("/api/auth/register", registration));
   assert.equal(response.status, 500);
   assert.equal(response.headers.get("Set-Cookie"), null);
   assert.equal(accounts.accounts.length, 1);
   const sessions = new InMemorySessionStore(accounts);
-  const { login } = createAuthHandlers(accounts, sessions);
+  const { login } = createAuthHandlers(accounts, sessions, allowAuthRateLimiter);
   assert.equal((await login(jsonRequest("/api/auth/login", registration))).status, 200);
 });
 
 test("session insertion failure during login returns 500 without issuing cookie", async () => {
   const accounts = new InMemoryAccountStore();
   const sessions = new InMemorySessionStore(accounts);
-  await createAuthHandlers(accounts, sessions).register(jsonRequest("/api/auth/register", registration));
+  await createAuthHandlers(accounts, sessions, allowAuthRateLimiter).register(jsonRequest("/api/auth/register", registration));
   const { login } = createAuthHandlers(accounts, {
     async create() { throw new Error("synthetic session storage failure"); },
-  });
+  }, allowAuthRateLimiter);
   const response = await login(jsonRequest("/api/auth/login", registration));
   assert.equal(response.status, 500);
   assert.equal(response.headers.get("Set-Cookie"), null);

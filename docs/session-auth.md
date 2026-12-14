@@ -4,7 +4,9 @@
 
 1. The browser POSTs login or registration credentials to a same-origin route.
    The route rejects missing or cross-origin Origin headers.
-2. After input validation and bcrypt authentication (or account creation),
+2. The handler enforces IP limits before parsing and, for login, a username
+   limit after validation and before account lookup or bcrypt. See rate-limiting.md.
+   After input validation and bcrypt authentication (or account creation),
    the handler creates a fresh random 32-byte opaque session token.
 3. PostgreSQL stores only the SHA-256 digest, account ID and expiration.
    The original token is placed in an HttpOnly cookie after insertion succeeds.
@@ -35,7 +37,8 @@ proxies before deployment. HttpOnly and SameSite do not eliminate XSS or CSRF.
 
 ## Deployment and compatibility
 
-Apply the additive 0003_add_sessions migration before deploying this code.
+Apply the additive 0003_add_sessions and 0004_add_rate_limits migrations before deploying this code.
+Configure RATE_LIMIT_SECRET and the trusted Vercel ingress as documented in rate-limiting.md.
 Back up and verify the migration against a populated staging copy first.
 Existing JWT cookies are intentionally rejected, so users must sign in again.
 Accounts, password hashes and character ownership remain unchanged. No JWT
@@ -55,5 +58,5 @@ adapters, opaque-token creation, expiration, revocation and authentication
 handlers, plus TypeScript and a production build with dummy configuration.
 Actual browser/HTTP end-to-end testing and production Neon transport testing
 remain necessary. Account-wide revocation exists internally but is not exposed.
-Rate limiting, expired-row cleanup, session rotation, dependency audit and
+Rate-limit operational hardening, expired-row cleanup, session rotation, dependency audit and
 account recovery remain follow-up work.

@@ -1,4 +1,6 @@
 import bcrypt from "bcryptjs";
+import type { AuthRateLimiter } from "./auth-rate-limit";
+import { rejectCrossOriginMutation } from "./csrf";
 import { handleApiError } from "./api-error";
 import {
   parseLoginInput,
@@ -33,9 +35,15 @@ export type AccountStore = {
 export function createAuthHandlers(
   store: AccountStore,
   sessions: Pick<SessionStore, "create">,
+  limiter: AuthRateLimiter,
 ) {
   const register = async (req: Request): Promise<Response> => {
     try {
+      const blocked = rejectCrossOriginMutation(req);
+      if (blocked) return blocked;
+      const limited = await limiter.registrationIp(req);
+      if (limited) return limited;
+
       const { username, password, email } =
         parseRegistrationInput(await readJsonBody(req));
 
@@ -65,7 +73,15 @@ export function createAuthHandlers(
 
   const login = async (req: Request): Promise<Response> => {
     try {
+      const blocked = rejectCrossOriginMutation(req);
+      if (blocked) return blocked;
+      const ipLimited = await limiter.loginIp(req);
+      if (ipLimited) return ipLimited;
+
       const { username, password } = parseLoginInput(await readJsonBody(req));
+      const usernameLimited = await limiter.loginUsername(username);
+      if (usernameLimited) return usernameLimited;
+
       const user = await store.findByUsername(username);
 
       if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
