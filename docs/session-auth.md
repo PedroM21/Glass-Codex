@@ -60,3 +60,22 @@ Actual browser/HTTP end-to-end testing and production Neon transport testing
 remain necessary. Account-wide revocation exists internally but is not exposed.
 Rate-limit operational hardening, expired-row cleanup, session rotation, dependency audit and
 account recovery remain follow-up work.
+
+## Login enumeration mitigation
+
+After both rate-limit checks and account lookup, login compares the supplied
+password once against either the stored account hash or a precomputed dummy
+bcrypt hash. Both missing accounts and incorrect passwords return the same
+401 body, no-store header and no session cookie. A missing account can never
+authenticate, even if the dummy comparison matches. The dummy hash is not
+a credential and uses the same cost (10) as newly registered accounts.
+Regenerate the dummy hash if the registration cost changes.
+
+This reduces the large bcrypt-skipping timing discrepancy; it does not
+guarantee constant end-to-end response times. Legacy hashes may have different
+costs, and database, runtime and network behavior can still differ. Rate
+limits remain before password comparison, which now costs CPU even for
+unknown usernames. Registration still returns 409 for duplicate accounts;
+registration/recovery enumeration and password policy remain follow-up work.
+Tests verify comparison calls and response/database effects, not fragile
+wall-clock equality assertions.

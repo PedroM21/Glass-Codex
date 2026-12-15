@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { BCRYPT_COST, DUMMY_PASSWORD_HASH, type ComparePassword } from "./password";
 import type { AuthRateLimiter } from "./auth-rate-limit";
 import { rejectCrossOriginMutation } from "./csrf";
 import { handleApiError } from "./api-error";
@@ -36,6 +37,7 @@ export function createAuthHandlers(
   store: AccountStore,
   sessions: Pick<SessionStore, "create">,
   limiter: AuthRateLimiter,
+  comparePassword: ComparePassword = bcrypt.compare,
 ) {
   const register = async (req: Request): Promise<Response> => {
     try {
@@ -47,7 +49,7 @@ export function createAuthHandlers(
       const { username, password, email } =
         parseRegistrationInput(await readJsonBody(req));
 
-      const passwordHash = await bcrypt.hash(password, 10);
+      const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
       // Only account insertion conflicts should be reported as duplicate accounts.
       const newUser = await store.create({ username, passwordHash, email }).catch((error: unknown) => {
         if (isUniqueViolation(error)) throw new ConflictError();
@@ -84,7 +86,12 @@ export function createAuthHandlers(
 
       const user = await store.findByUsername(username);
 
-      if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+      // Do comparable bcrypt work for existing and missing accounts.
+      // Keep the existence check even if comparison against the dummy succeeds.
+      const hash = user?.passwordHash ?? DUMMY_PASSWORD_HASH;
+      const passwordMatches = await comparePassword(password, hash);
+
+      if (!user || !passwordMatches) {
         return Response.json(
           { success: false, message: "Invalid username or password" },
           { status: 401, headers: { "Cache-Control": "no-store" } },

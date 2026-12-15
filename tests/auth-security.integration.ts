@@ -339,3 +339,23 @@ test("a closed limiter connection fails closed without affecting the independent
     assert.equal((await f.a.login(post("login", credentials))).status, 200);
   });
 });
+
+test("missing account and incorrect password have the same public failure and issue no sessions", async () => {
+  await withFixture(async (f) => {
+    const { credentials, user } = await f.seedAccount();
+    const missing = f.input();
+    const wrong = await f.a.login(post("login", { ...credentials, password: "wrong" }));
+    const absent = await f.b.login(post("login", { ...missing, password: "wrong" }));
+    for (const response of [wrong, absent]) {
+      assert.equal(response.status, 401);
+      assert.equal(response.headers.get("Set-Cookie"), null);
+      assert.equal(response.headers.get("Cache-Control"), "no-store");
+      assert.deepEqual(await response.json(), { success: false, message: "Invalid username or password" });
+    }
+    assert.equal((await f.sessions(user.id)).length, 0);
+    assert.equal(await f.accountStore.findByUsername(missing.username), undefined);
+    assert.equal((await f.bucket(f.keys.loginUsername(credentials.username))).tokens, "4.00000000");
+    assert.equal((await f.bucket(f.keys.loginUsername(missing.username))).tokens, "4.00000000");
+    assert.equal((await f.bucket(f.keys.loginIp(ip))).tokens, "28.00000000");
+  });
+});
