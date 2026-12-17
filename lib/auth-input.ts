@@ -1,4 +1,4 @@
-import bcrypt from "bcryptjs";
+import { preparePassword } from "./password-service";
 import { ValidationError } from "./http-errors";
 
 type LoginInput = {
@@ -60,10 +60,10 @@ export function parseRegistrationInput(value: unknown): RegistrationInput {
     throw new ValidationError("Username must be 3–50 characters");
   }
 
-  // bcrypt truncates values over 72 UTF-8 bytes. Reject those instead of
-  // silently accepting a password that won't be fully checked later.
-  if (password.length < 12 || !password.trim() || bcrypt.truncates(password)) {
-    throw new ValidationError("Password must be at least 12 characters and at most 72 UTF-8 bytes");
+  // Apply the new minimum only at registration. Login keeps legacy semantics.
+  const normalized = preparePassword(password);
+  if (!normalized || !normalized.trim() || Array.from(normalized).length < 15) {
+    throw new ValidationError("Use at least 15 characters, including a non-space character");
   }
 
   if (!isRecord(value) || typeof value.email !== "string") {

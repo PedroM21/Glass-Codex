@@ -38,6 +38,7 @@ function fixture(options: { deny?: string; fail?: boolean; missingSecret?: boole
     },
   };
   const accountStore: AccountStore = {
+    async replacePasswordHash() { assert.fail("Unexpected upgrade"); },
     async findByUsername() { lookups++; return undefined; },
     async create(account) { accounts++; return { id: 12, username: account.username }; },
   };

@@ -60,23 +60,24 @@ test("rejects invalid registration emails and short usernames", () => {
   }
 });
 
-test("rejects weak or bcrypt-truncated registration passwords", () => {
+test("registration counts NFC code points and accepts long passphrases", () => {
   for (const password of [
     "short",
-    "            ",
-    "x".repeat(73),
-    "🔒".repeat(19),
+    " ".repeat(16),
+    "x".repeat(14),
+    "🔒".repeat(14),
+    "e\u0301".repeat(14),
+    "x".repeat(15) + "\ud800",
+    "x".repeat(4097),
   ]) {
     assert.throws(
       () => parseRegistrationInput({ ...validRegistration, password }),
       ValidationError,
     );
   }
-  assert.equal(
-    parseRegistrationInput({ ...validRegistration, password: "x".repeat(72) })
-      .password.length,
-    72,
-  );
+  for (const password of ["🔒".repeat(15), "🔒".repeat(19), "x".repeat(4096)]) {
+    assert.equal(parseRegistrationInput({ ...validRegistration, password }).password, password);
+  }
 });
 
 test("rejects malformed request JSON as a validation error", async () => {

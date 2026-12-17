@@ -3,6 +3,7 @@ import test from "node:test";
 import { allowAuthRateLimiter } from "./helpers/allow-auth-rate-limiter";
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
+import { passwordService } from "../lib/password-service";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { eq } from "drizzle-orm";
@@ -69,7 +70,7 @@ test("existing Drizzle migrations created users with unique constraints", async 
   assert.equal(names.has("users_email_unique"), true);
 });
 
-test("register and log in using real PostgreSQL, Drizzle, bcrypt and database sessions", async () => {
+test("register and log in using real PostgreSQL, Drizzle, Argon2id and database sessions", async () => {
   const input = uniqueRegistration();
   const registered = await register(post("register", input));
   assert.equal(registered.status, 201);
@@ -82,7 +83,7 @@ test("register and log in using real PostgreSQL, Drizzle, bcrypt and database se
   assert.equal(stored.username, input.username);
   assert.equal(stored.email, input.email);
   assert.notEqual(stored.passwordHash, input.password);
-  assert.equal(await bcrypt.compare(input.password, stored.passwordHash), true);
+  assert.equal(await passwordService.verifyModern(input.password, stored.passwordHash), true);
 
   const loggedIn = await login(post("login", {
     username: input.username,
@@ -163,4 +164,23 @@ test("existing account signs in and copied cookie cannot authenticate after logo
   } finally {
     await testDb.delete(usersTable).where(eq(usersTable.id, user.id));
   }
+});
+
+test("legacy login upgrades only the verified PostgreSQL row and rejects stale writes", async (t) => {
+  const input = uniqueRegistration();
+  const original = await bcrypt.hash(input.password, 10);
+  const user = await accountStore.create({
+    username: input.username, email: input.email, passwordHash: original,
+  });
+  t.after(async () => { await testDb.delete(usersTable).where(eq(usersTable.id, user.id)); });
+  assert.equal((await login(post("login", { ...input, password: "wrong" }))).status, 401);
+  assert.equal((await accountStore.findByUsername(input.username))?.passwordHash, original);
+  assert.equal((await login(post("login", input))).status, 200);
+  const updated = await accountStore.findByUsername(input.username);
+  assert.ok(updated);
+  assert.equal(updated.id, user.id);
+  assert.ok(await passwordService.verifyModern(input.password, updated.passwordHash));
+  assert.equal(await accountStore.replacePasswordHash(user.id, original, "stale"), false);
+  assert.equal((await login(post("login", input))).status, 200);
+  assert.deepEqual(await accountStore.findByUsername(input.username), updated);
 });

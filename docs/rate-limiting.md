@@ -68,7 +68,7 @@ a changed policy without coordinating migration/expiry. Production adapter wirin
 Origin verification now lives in createAuthHandlers so all callers run it
 before any limiter operation. Login consumes its IP permit before parsing
 JSON, then a username permit after validation and before account lookup or
-bcrypt. Registration consumes an independent IP permit before parsing.
+password verification. Registration consumes an independent IP permit before parsing.
 All attempts count, including successful logins and malformed bodies
 (which count against IP only). A denied username request does not refund
 the IP permit. No session or account is created on denial.

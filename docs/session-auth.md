@@ -5,8 +5,8 @@
 1. The browser POSTs login or registration credentials to a same-origin route.
    The route rejects missing or cross-origin Origin headers.
 2. The handler enforces IP limits before parsing and, for login, a username
-   limit after validation and before account lookup or bcrypt. See rate-limiting.md.
-   After input validation and bcrypt authentication (or account creation),
+   limit after validation and before account lookup or password hashing. See rate-limiting.md.
+   After input validation and password authentication (or account creation),
    the handler creates a fresh random 32-byte opaque session token.
 3. PostgreSQL stores only the SHA-256 digest, account ID and expiration.
    The original token is placed in an HttpOnly cookie after insertion succeeds.
@@ -41,7 +41,7 @@ Apply the additive 0003_add_sessions and 0004_add_rate_limits migrations before 
 Configure RATE_LIMIT_SECRET and the trusted Vercel ingress as documented in rate-limiting.md.
 Back up and verify the migration against a populated staging copy first.
 Existing JWT cookies are intentionally rejected, so users must sign in again.
-Accounts, password hashes and character ownership remain unchanged. No JWT
+The schema migrations preserve accounts and character ownership. See password-storage.md for login-time upgrades. No JWT
 signing secret is needed by the new authentication path. Do not run old and
 new authentication versions concurrently if immediate revocation is required.
 
@@ -63,19 +63,9 @@ account recovery remain follow-up work.
 
 ## Login enumeration mitigation
 
-After both rate-limit checks and account lookup, login compares the supplied
-password once against either the stored account hash or a precomputed dummy
-bcrypt hash. Both missing accounts and incorrect passwords return the same
-401 body, no-store header and no session cookie. A missing account can never
-authenticate, even if the dummy comparison matches. The dummy hash is not
-a credential and uses the same cost (10) as newly registered accounts.
-Regenerate the dummy hash if the registration cost changes.
-
-This reduces the large bcrypt-skipping timing discrepancy; it does not
-guarantee constant end-to-end response times. Legacy hashes may have different
-costs, and database, runtime and network behavior can still differ. Rate
-limits remain before password comparison, which now costs CPU even for
-unknown usernames. Registration still returns 409 for duplicate accounts;
-registration/recovery enumeration and password policy remain follow-up work.
-Tests verify comparison calls and response/database effects, not fragile
-wall-clock equality assertions.
+After rate limiting and account lookup, login performs one bcrypt and one
+Argon2id check, substituting dummy hashes where needed. Missing accounts
+and wrong passwords receive the same 401 response, no-store header and no
+cookie. Tests check calls and outcomes, not exact response times. See
+[password storage](password-storage.md) for upgrade and rollback behavior.
+Registration still returns 409 for duplicate accounts.

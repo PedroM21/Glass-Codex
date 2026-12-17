@@ -1,5 +1,3 @@
-import bcrypt from "bcryptjs";
-import { BCRYPT_COST } from "./password";
 import { passwordService, type PasswordService } from "./password-service";
 import type { AuthRateLimiter } from "./auth-rate-limit";
 import { rejectCrossOriginMutation } from "./csrf";
@@ -29,6 +27,7 @@ export type NewAccount = {
 
 export type AccountStore = {
   findByUsername(username: string): Promise<StoredAccount | undefined>;
+  replacePasswordHash(id: number, expected: string, replacement: string): Promise<boolean>;
   create(account: NewAccount): Promise<{ id: number; username: string }>;
 };
 
@@ -50,7 +49,7 @@ export function createAuthHandlers(
       const { username, password, email } =
         parseRegistrationInput(await readJsonBody(req));
 
-      const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
+      const passwordHash = await passwords.hashNew(password);
       // Only account insertion conflicts should be reported as duplicate accounts.
       const newUser = await store.create({ username, passwordHash, email }).catch((error: unknown) => {
         if (isUniqueViolation(error)) throw new ConflictError();
@@ -86,9 +85,22 @@ export function createAuthHandlers(
       if (usernameLimited) return usernameLimited;
 
       const user = await store.findByUsername(username);
+      const original = user?.passwordHash;
+      const result = await passwords.verifyLogin(password, original);
+      let verified = result === "verified";
 
-      const result = await passwords.verifyLogin(password, user?.passwordHash);
-      if (!user || result === "invalid") {
+      if (user && original && result === "upgrade") {
+        const replacement = await passwords.hashNew(password);
+        verified = await store.replacePasswordHash(user.id, original, replacement);
+        if (!verified) {
+          // Another login may have migrated first. Never trust a stale password.
+          const current = await store.findByUsername(username);
+          verified = current?.id === user.id &&
+            await passwords.verifyLogin(password, current.passwordHash) !== "invalid";
+        }
+      }
+
+      if (!user || !verified) {
         return Response.json(
           { success: false, message: "Invalid username or password" },
           { status: 401, headers: { "Cache-Control": "no-store" } },

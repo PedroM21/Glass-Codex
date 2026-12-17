@@ -1,13 +1,34 @@
-# Glass Codex v2 — Password storage foundation
+# Glass Codex v2 — Password storage
 
-## Scope and compatibility
+Registration writes versioned Argon2id hashes. Login reads both formats through
+`verifyLogin`. Use `verifyModern` only for single-format checks and benchmarks.
+No schema migration is required. The existing passwordHash column is reused.
 
-This change adds the native Node.js `argon2@0.45.3` dependency, the
-`PasswordHasher` contract, `createArgon2idAdapter`, and the first version of
-`createPasswordService`. The existing bcryptjs registration, login,
-validation, dummy hash, database schema, cookies, and rate limits remain
-unchanged. **Do not wire `verifyModern` directly into login.** It only verifies
-the new format; it does not perform mixed-algorithm or missing-account work.
+## Login and migration
+
+- Login checks the raw input with bcryptjs and NFC input with Argon2id.
+  For each unused algorithm the service substitutes a precomputed dummy.
+  A missing account, unsupported format or dummy match never grants access.
+  Legacy formats are $2a$, $2b$ and $2y$ with costs 04–14. The original
+  application wrote cost 10. These checks reduce timing differences but
+  cannot ensure identical latency. Keep rate limiting ahead of both checks.
+- Only a successful bcrypt check with already-NFC, well-formed input shorter
+  than 72 UTF-8 bytes triggers an upgrade. Other legacy accounts can still
+  sign in and need an explicit password change to migrate. Even an exact
+  72-byte input could be the prefix of a longer password.
+- A single conditional UPDATE checks both user ID and the verified hash.
+  On a lost race, login re-reads the same account and re-verifies once before
+  issuing a session. Storage errors return a generic error without a session.
+  No bulk rewrite occurs. Existing modern credentials are left alone.
+
+## Deployment and rollback
+
+Deploy the mixed-reader commit `a8e42c8` to all instances first. Verify
+native Argon2id loading, login for both formats and resource usage on staging.
+Then deploy the writer. Once a modern hash exists, rollback must retain
+both readers. The reader commit disables migration and resumes bcrypt
+registration with the former 72-byte limit. Never roll back to bcrypt-only
+code against a database containing modern hashes.
 
 Both CI workflows use Node 22 and the auth routes already use the Node.js
 runtime. The package ships prebuilt native binaries for supported systems
@@ -23,9 +44,9 @@ lists argon2 among its external server packages.
 The service checks for nonempty, well-formed UTF-16 input within the existing
 4096-code-unit transport bound, then normalizes it to NFC before both modern
 hashing and verification. It does not trim, lowercase, or silently truncate.
-This is not a new-password policy: minimum length in Unicode code points,
-registration maximum length, and a breached/common password blocklist are
-separate follow-up work. Raw legacy bcrypt verification must not normalize.
+Registration requires at least 15 Unicode code points after NFC and rejects
+whitespace-only input. The existing 4096 UTF-16 code unit bound applies
+before and after normalization. Existing logins have no new minimum.
 
 The stored value is `gc-nfc-v1:` followed by a PHC string such as
 `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<tag>` (placeholders, not a real hash).
@@ -45,8 +66,7 @@ work. These are deliberately bounded project limits, not general Argon2
 requirements. Increase read support before any future writer emits values
 outside them. Verify with the stored parameters, not the current write profile.
 Unexpected native errors propagate. Fast format rejection is not a timing
-defense; a future login dispatcher must compensate for missing/unsupported
-hashes without treating a dummy match as authentication.
+defense; the login dispatcher substitutes dummy hashes for unsupported formats.
 
 ## Benchmarks
 
@@ -81,7 +101,7 @@ default libuv pool, 20 samples per operation and concurrency setting.
 These are a small snapshot from one shared development environment, not
 a production capacity estimate. Parallel runs were noisy; lower wall-clock
 latency is not proof of weaker password storage. The benchmark uses a
-single algorithm per operation, not the eventual dual-verification flow.
+single algorithm per operation, not the combined login flow.
 
 ### Follow-up development measurements (2026-12-17)
 
@@ -114,27 +134,6 @@ and monitor peak process/container memory, event-loop responsiveness,
 throughput and tail latency. Budget concurrent operations and keep rate limits
 ahead of hashing. Tune upward only if there is safe headroom. The starting
 profile is not a final production performance or security assessment.
-
-## Next steps (before writing modern hashes)
-
-1. Add a legacy adapter around bcrypt and dispatch by an explicitly recognized
-   stored format. Keep raw legacy password semantics and never expose the
-   format or verification reason to a client.
-2. Establish and test comparable work across missing, invalid and both
-   supported account formats (including deliberate dummy-match failure).
-   Dual verification may cost much more; benchmark the resulting login flow.
-3. Deploy read support before writing anything new. Add the new Unicode
-   registration policy and adopt hashNew only when all instances can read it.
-4. After successful verification, only consider transparent legacy migration
-   for well-formed, already-NFC input occupying **less than** 72 UTF-8 bytes.
-   At/above the boundary, or where normalization would change the submitted
-   input, retain the old hash and provide a secure explicit password change.
-   Do not rehash a failed password or downgrade a stronger modern profile.
-5. Add conditional account updates (compare-and-swap against the verified
-   stored hash). A concurrent change must not be overwritten; re-read and
-   re-verify or fail the request. Add unit and PostgreSQL integration coverage.
-6. Test deployment/rollback with both formats, preserve user/character IDs,
-   and keep bcrypt verification until legacy accounts have safely migrated.
 
 References:
 - https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html

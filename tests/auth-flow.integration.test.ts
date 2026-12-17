@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { allowAuthRateLimiter } from "./helpers/allow-auth-rate-limiter";
 import bcrypt from "bcryptjs";
+import { passwordService } from "../lib/password-service";
 import {
   createAuthHandlers,
   type AccountStore,
@@ -23,6 +24,13 @@ class InMemoryAccountStore implements AccountStore {
 
   async findByUsername(username: string): Promise<StoredAccount | undefined> {
     return this.accounts.find((account) => account.username === username);
+  }
+
+  async replacePasswordHash(id: number, expected: string, replacement: string) {
+    const row = this.accounts.find(a => a.id === id && a.passwordHash === expected);
+    if (!row) return false;
+    row.passwordHash = replacement;
+    return true;
   }
 
   async create(input: NewAccount): Promise<{ id: number; username: string }> {
@@ -78,7 +86,7 @@ const registration = {
   password: "a long test passphrase",
 };
 
-test("register then log in with the same account using real bcrypt and opaque sessions", async () => {
+test("register then log in with the same account using real Argon2id and opaque sessions", async () => {
   const store = new InMemoryAccountStore();
   const sessions = new InMemorySessionStore(store);
   const { register, login } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
@@ -108,7 +116,7 @@ test("register then log in with the same account using real bcrypt and opaque se
   assert.equal(store.accounts.length, 1);
   assert.notEqual(store.accounts[0].passwordHash, registration.password);
   assert.equal(
-    await bcrypt.compare(registration.password, store.accounts[0].passwordHash),
+    await passwordService.verifyModern(registration.password, store.accounts[0].passwordHash),
     true,
   );
 
@@ -236,6 +244,7 @@ test("malformed JSON returns 400 rather than 500", async () => {
 
 test("unexpected account-store failure returns a generic 500", async () => {
   const store: AccountStore = {
+    async replacePasswordHash() { assert.fail("Unexpected upgrade"); },
     async findByUsername() {
       throw new Error("Synthetic database outage");
     },
@@ -305,4 +314,68 @@ test("session insertion failure during login returns 500 without issuing cookie"
   const response = await login(jsonRequest("/api/auth/login", registration));
   assert.equal(response.status, 500);
   assert.equal(response.headers.get("Set-Cookie"), null);
+});
+
+test("a successful legacy login migrates once and preserves the account and sessions", async () => {
+  const store = new InMemoryAccountStore();
+  const sessions = new InMemorySessionStore(store);
+  const { login } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
+  const input = { ...registration, password: "old secret" };
+  const passwordHash = await bcrypt.hash(input.password, 10);
+  const user = await store.create({ username: input.username, email: input.email, passwordHash });
+  const attempt = (password: string) => login(jsonRequest("/api/auth/login", { ...input, password }));
+  assert.equal((await attempt("wrong")).status, 401);
+  assert.equal(store.accounts[0].passwordHash, passwordHash);
+  assert.equal((await attempt(input.password)).status, 200);
+  const migrated = store.accounts[0].passwordHash;
+  assert.ok(await passwordService.verifyModern(input.password, migrated));
+  assert.equal((await attempt(input.password)).status, 200);
+  assert.equal(store.accounts[0].passwordHash, migrated);
+  assert.deepEqual(sessions.rows.map(row => row.userId), [user.id, user.id]);
+});
+
+test("ambiguous legacy passwords retain their original hash", async () => {
+  for (const password of ["🌙".repeat(18), "🌙".repeat(18) + "suffix", "Cafe\u0301"]) {
+    const store = new InMemoryAccountStore();
+    const { login } = createAuthHandlers(store, new InMemorySessionStore(store), allowAuthRateLimiter);
+    const passwordHash = await bcrypt.hash(password, 10);
+    await store.create({ username: registration.username, email: registration.email, passwordHash });
+    const response = await login(jsonRequest("/api/auth/login", { ...registration, password }));
+    assert.equal(response.status, 200);
+    assert.equal(store.accounts[0].passwordHash, passwordHash);
+  }
+});
+
+test("a lost migration race rechecks the current credential before session creation", async () => {
+  for (const outcome of ["migrated", "changed", "deleted", "error"]) {
+    const store = new InMemoryAccountStore();
+    const sessions = new InMemorySessionStore(store);
+    const { login } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
+    const passwordHash = await bcrypt.hash(registration.password, 10);
+    await store.create({ username: registration.username, email: registration.email, passwordHash });
+    store.replacePasswordHash = async (_id, _expected, replacement) => {
+      if (outcome === "error") throw new Error("synthetic database failure");
+      if (outcome === "deleted") store.accounts.pop();
+      else store.accounts[0].passwordHash = outcome === "migrated"
+        ? replacement : await passwordService.hashNew("different password");
+      return false;
+    };
+    const response = await login(jsonRequest("/api/auth/login", registration));
+    assert.equal(response.status, outcome === "migrated" ? 200 : outcome === "error" ? 500 : 401);
+    assert.equal(response.headers.has("Set-Cookie"), outcome === "migrated");
+    assert.equal(sessions.rows.length, outcome === "migrated" ? 1 : 0);
+  }
+});
+
+test("registration and login agree on NFC and use the entire long password", async () => {
+  const store = new InMemoryAccountStore();
+  const sessions = new InMemorySessionStore(store);
+  const { register, login } = createAuthHandlers(store, sessions, allowAuthRateLimiter);
+  const prefix = "🌙".repeat(18);
+  const input = { ...registration, password: prefix + "Cafe\u0301" };
+  assert.equal((await register(jsonRequest("/api/auth/register", input))).status, 201);
+  const attempt = (password: string) => login(jsonRequest("/api/auth/login", { ...input, password }));
+  assert.equal((await attempt(prefix + "different")).status, 401);
+  assert.equal((await attempt(prefix + "Café")).status, 200);
+  assert.equal(sessions.rows.length, 2);
 });

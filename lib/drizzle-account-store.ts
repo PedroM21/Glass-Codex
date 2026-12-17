@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { TablesRelationalConfig } from "drizzle-orm/relations";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { usersTable } from "@/db/schemas/schema";
@@ -24,6 +24,15 @@ export function createDrizzleAccountStore<
         .limit(1);
 
       return user;
+    },
+
+    async replacePasswordHash(id, expected, replacement) {
+      const [updated] = await database
+        .update(usersTable)
+        .set({ passwordHash: replacement })
+        .where(and(eq(usersTable.id, id), eq(usersTable.passwordHash, expected)))
+        .returning({ id: usersTable.id });
+      return updated !== undefined;
     },
 
     async create({ username, passwordHash, email }) {

@@ -29,6 +29,7 @@ function fixture(limiter: AuthRateLimiter = allowAuthRateLimiter, compare: Compa
       lookups++;
       return username === account.username ? account : undefined;
     },
+    async replacePasswordHash() { return true; },
     async create() { throw new Error("Unexpected account creation"); },
   };
   const modernCalls: string[] = [];
