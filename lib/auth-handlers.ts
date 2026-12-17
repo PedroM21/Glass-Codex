@@ -1,5 +1,6 @@
 import bcrypt from "bcryptjs";
-import { BCRYPT_COST, DUMMY_PASSWORD_HASH, type ComparePassword } from "./password";
+import { BCRYPT_COST } from "./password";
+import { passwordService, type PasswordService } from "./password-service";
 import type { AuthRateLimiter } from "./auth-rate-limit";
 import { rejectCrossOriginMutation } from "./csrf";
 import { handleApiError } from "./api-error";
@@ -37,7 +38,7 @@ export function createAuthHandlers(
   store: AccountStore,
   sessions: Pick<SessionStore, "create">,
   limiter: AuthRateLimiter,
-  comparePassword: ComparePassword = bcrypt.compare,
+  passwords: PasswordService = passwordService,
 ) {
   const register = async (req: Request): Promise<Response> => {
     try {
@@ -86,12 +87,8 @@ export function createAuthHandlers(
 
       const user = await store.findByUsername(username);
 
-      // Do comparable bcrypt work for existing and missing accounts.
-      // Keep the existence check even if comparison against the dummy succeeds.
-      const hash = user?.passwordHash ?? DUMMY_PASSWORD_HASH;
-      const passwordMatches = await comparePassword(password, hash);
-
-      if (!user || !passwordMatches) {
+      const result = await passwords.verifyLogin(password, user?.passwordHash);
+      if (!user || result === "invalid") {
         return Response.json(
           { success: false, message: "Invalid username or password" },
           { status: 401, headers: { "Cache-Control": "no-store" } },

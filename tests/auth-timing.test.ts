@@ -6,6 +6,9 @@ import { BCRYPT_COST, DUMMY_PASSWORD_HASH, type ComparePassword } from "../lib/p
 import type { AuthRateLimiter } from "../lib/auth-rate-limit";
 import { allowAuthRateLimiter } from "./helpers/allow-auth-rate-limiter";
 
+import { createPasswordService, DUMMY_ARGON2ID } from "../lib/password-service";
+import { createArgon2idAdapter } from "../lib/argon2id-password";
+
 const password = "a long test passphrase";
 const realHash = bcrypt.hashSync(password, BCRYPT_COST);
 const account = { id: 12, username: "writer", passwordHash: realHash };
@@ -28,16 +31,25 @@ function fixture(limiter: AuthRateLimiter = allowAuthRateLimiter, compare: Compa
     },
     async create() { throw new Error("Unexpected account creation"); },
   };
-  const { login } = createAuthHandlers(store, {
-    async create(session) { userIds.push(session.userId); },
-  }, limiter, async (password, hash) => {
+  const modernCalls: string[] = [];
+  const adapter = createArgon2idAdapter();
+  const passwords = createPasswordService({
+    ...adapter,
+    async verify(input, hash) {
+      modernCalls.push(hash);
+      return adapter.verify(input, hash);
+    },
+  }, async (password, hash) => {
     calls.push({ password, hash });
     return compare(password, hash);
   });
-  return { login, calls, userIds, lookups: () => lookups };
+  const { login } = createAuthHandlers(store, {
+    async create(session) { userIds.push(session.userId); },
+  }, limiter, passwords);
+  return { login, calls, modernCalls, userIds, lookups: () => lookups };
 }
 
-test("dummy hash is a bcrypt hash with the same cost as new account hashes", async () => {
+test("dummy hash is a bcrypt hash with the same cost as legacy account hashes", async () => {
   assert.match(DUMMY_PASSWORD_HASH, /^\$2[aby]\$10\$[./A-Za-z0-9]{53}$/);
   assert.equal(bcrypt.getRounds(DUMMY_PASSWORD_HASH), BCRYPT_COST);
   assert.equal(bcrypt.getRounds(realHash), BCRYPT_COST);
@@ -52,6 +64,7 @@ test("wrong password and missing account each invoke real bcrypt exactly once an
     { password: "wrong", hash: realHash },
     { password: "wrong", hash: DUMMY_PASSWORD_HASH },
   ]);
+  assert.deepEqual(f.modernCalls, [DUMMY_ARGON2ID, DUMMY_ARGON2ID]);
   assert.equal(f.lookups(), 2);
   for (const response of [wrong, missing]) {
     assert.equal(response.status, 401);
@@ -92,6 +105,7 @@ test("origin, input and rate-limit rejections still skip lookup and bcrypt", asy
     assert.equal((await f.login(req)).status, status);
     assert.equal(f.lookups(), 0);
     assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.modernCalls, []);
     assert.deepEqual(f.userIds, []);
   }
 });

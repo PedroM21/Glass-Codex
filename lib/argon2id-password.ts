@@ -29,7 +29,7 @@ function isCanonicalBase64(value: string, byteLength: number): boolean {
     bytes.toString("base64").replace(/=+$/, "") === value;
 }
 
-function isSupportedHash(encoded: string): boolean {
+export function isSupportedArgon2idHash(encoded: string): boolean {
   const match = /^\$argon2id\$v=19\$m=([1-9]\d{0,5}),t=([1-9]\d?),p=([1-9]\d?)\$([A-Za-z0-9+/]{22})\$([A-Za-z0-9+/]{43})$/.exec(encoded);
   if (!match || match[0] !== encoded) return false;
   const [, memory, time, parallelism, salt, tag] = match;
@@ -58,7 +58,7 @@ export function createArgon2idAdapter(cost: Argon2idCost = ARGON2ID_COST): Passw
     },
 
     async verify(password, encodedHash) {
-      if (!isSupportedHash(encodedHash)) return false;
+      if (!isSupportedArgon2idHash(encodedHash)) return false;
 
       // The library reads the original salt and cost from the PHC string.
       // Unexpected native/runtime errors must propagate, not become mismatches.

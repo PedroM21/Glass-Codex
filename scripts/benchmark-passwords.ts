@@ -8,7 +8,7 @@ import { createPasswordService, type PasswordService } from "../lib/password-ser
 const SAMPLES = 20;
 const CONCURRENCY = 4;
 const password = "Glass Codex benchmark — synthetic input only";
-const candidates: { label: string; memoryMiB: number | null; service: PasswordService }[] = [
+const candidates: { label: string; memoryMiB: number | null; service: Pick<PasswordService, "hashNew" | "verifyModern"> }[] = [
   {
     label: `bcrypt cost=${BCRYPT_COST}`,
     memoryMiB: null,

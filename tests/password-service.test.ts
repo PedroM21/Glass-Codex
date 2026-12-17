@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import bcrypt from "bcryptjs";
 import { ARGON2ID_COST, createArgon2idAdapter } from "../lib/argon2id-password";
-import { BCRYPT_COST } from "../lib/password";
-import { createPasswordService, MODERN_PASSWORD_PREFIX } from "../lib/password-service";
+import { BCRYPT_COST, DUMMY_PASSWORD_HASH } from "../lib/password";
+import { createPasswordService, DUMMY_ARGON2ID, MODERN_PASSWORD_PREFIX } from "../lib/password-service";
 
 const adapter = createArgon2idAdapter();
 const service = createPasswordService(adapter);
@@ -157,4 +157,39 @@ test("unexpected adapter errors propagate and oversize hashes cannot be returned
     async verify() { return false; },
   });
   await assert.rejects(empty.hashNew(password), /Empty encoded password hash/);
+});
+
+test("mixed login verifies modern hashes without upgrading them again", async () => {
+  const stored = await service.hashNew("Café " + password);
+  assert.equal(await service.verifyLogin("Cafe\u0301 " + password, stored), "verified");
+  assert.equal(await service.verifyLogin(password, stored), "invalid");
+});
+
+test("legacy verification uses raw input and upgrades only unambiguous credentials", async () => {
+  for (const [input, result] of [
+    ["a".repeat(71), "upgrade"],
+    ["🌙".repeat(18), "verified"],
+    ["🌙".repeat(18) + "tail", "verified"],
+    ["Cafe\u0301", "verified"],
+    ["short", "upgrade"],
+  ] as const) {
+    const hash = await bcrypt.hash(input, BCRYPT_COST);
+    assert.equal(await service.verifyLogin(input, hash), result);
+    if (input !== input.normalize("NFC")) {
+      assert.equal(await service.verifyLogin(input.normalize("NFC"), hash), "invalid");
+    }
+  }
+});
+
+test("missing, corrupt and excessive-cost rows run both dummies and cannot authenticate", async () => {
+  const calls: string[] = [];
+  const dummyMatch = async (_input: string, hash: string) => {
+    calls.push(hash);
+    return true;
+  };
+  const mixed = createPasswordService({ ...adapter, verify: dummyMatch }, dummyMatch);
+  for (const stored of [undefined, "", "gc-nfc-v1:broken", DUMMY_PASSWORD_HASH.replace("$10$", "$31$")]) {
+    assert.equal(await mixed.verifyLogin(password, stored), "invalid");
+    assert.deepEqual(calls.splice(0), [DUMMY_PASSWORD_HASH, DUMMY_ARGON2ID]);
+  }
 });
